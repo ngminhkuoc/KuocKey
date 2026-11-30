@@ -305,7 +305,7 @@ static void startRecording(HWND c) { if (Recorder* r = rec(c)) { SetFocus(c); r-
 static void destroyChildren(HWND h) { std::vector<HWND> kids; for (HWND c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) kids.push_back(c); for (HWND c : kids) DestroyWindow(c); }
 
 // ---- main window -----------------------------------------------------------------------------
-enum { C_SEG = 200, C_HOTKEY, C_BEEP, C_AUTO, C_PAUSE, C_SMART, C_SITE, C_MARK, C_SPELL, C_RESTORE, C_LOGIN, C_LOGKEYS, C_EMOJI, C_EMOJIKEY, C_STYLE, C_MACRO,
+enum { C_SEG = 200, C_HOTKEY, C_BEEP, C_AUTO, C_PAUSE, C_SMART, C_SITE, C_MARK, C_SPELL, C_RESTORE, C_LOGIN, C_LOGKEYS, C_EMOJI, C_EMOJIKEY, C_STYLE, C_MACRO, C_CTRLRESET,
        L_REFRESH = 300, L_OPEN, L_CLEAR, A_LINK = 400, O_BACK = 500, O_NEXT, O_REC, O_BEEP, O_EMOJI, O_EMOJIKEY, O_EDIT = 520 };
 static const UINT WM_REBUILD = WM_APP + 20;
 static HWND _win, _seg, _hint, _logWin, _logList, _logSummary, _logGrid, _aboutWin, _onbWin, _ackWin, _tooltip;
@@ -392,6 +392,7 @@ static void buildMain() {
     SetWindowPos(mark, nullptr, W - MARGIN - 16 - 130, _y - ROW + 4, 130, 200, SWP_NOZORDER);
     toggleRow(L"Kiểm tra chính tả", L"Chỉ bỏ dấu khi từ đang gõ đúng quy tắc chính tả tiếng Việt.", C_SPELL, prefs::getInt(L"Spelling", 1) != 0);
     toggleRow(L"Trả lại phím khi sai", L"Khi gõ xong một từ sai chính tả tiếng Việt, KuocKey trả lại đúng các phím bạn đã gõ.", C_RESTORE, prefs::getInt(L"RestoreIfInvalidWord", 1) != 0);
+    toggleRow(L"Bấm Ctrl để gõ từ mới", L"Bấm Ctrl là KuocKey quên từ đang gõ: phím gõ tiếp theo bắt đầu một từ mới, không bỏ dấu hay gõ tắt nối vào chữ trước đó.", C_CTRLRESET, prefs::getInt(L"CtrlResetsWord", 1) != 0);
     endGroup();
     beginGroup(nullptr);
     bool emojiOn = prefs::getInt(L"EmojiPicker", 0) != 0;
@@ -432,6 +433,7 @@ static LRESULT CALLBACK mainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case C_MARK: if (HIWORD(wp) == CBN_SELCHANGE) { prefs::setInt(L"ModernOrthography", SendMessageW(c, CB_GETCURSEL, 0, 0) == 0 ? 1 : 0); core::reloadSettings(); } break;
         case C_SPELL: flag(L"Spelling"); break;
         case C_RESTORE: flag(L"RestoreIfInvalidWord"); break;
+        case C_CTRLRESET: flag(L"CtrlResetsWord"); break;
         case C_EMOJI: prefs::setInt(L"EmojiPicker", toggleOn(c)); core::reloadSettings(); emoji::settingsChanged(); afterHotkeyChange(); break;
         case C_MACRO: showMacros(_inst); break;
         case C_LOGIN: prefs::setLaunchAtLogin(toggleOn(c)); setToggle(c, prefs::launchAtLogin()); break;
@@ -443,6 +445,8 @@ static LRESULT CALLBACK mainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
+
+void refreshSettings() { if (_win) PostMessageW(_win, WM_REBUILD, 0, 0); }
 
 void languageChanged(int lang) {
     if (_seg) { SetWindowLongPtrW(_seg, GWLP_USERDATA, lang ? 0 : 1); InvalidateRect(_seg, nullptr, FALSE); }
@@ -908,10 +912,11 @@ void showTypingLog(HINSTANCE inst) {
 // ---- Bảng gõ tắt window: the shortcut table, with CSV import and export ------------------------------------
 // Settings: UseMacro (on), MacroVietnameseOnly (off, so shortcuts work in both languages). The table itself is
 // core::macros(), saved to macros.csv after every change. The file is the same CSV the import and export use.
-enum { M_ON = 600, M_VI, M_LIST, M_KEY, M_TEXT, M_SAVE, M_DEL, M_IMPORT, M_EXPORT, M_STATUS, M_HINT, M_NEW };
+// MacroBackspaceUndo (off): Backspace right after an expansion puts the shortcut back.
+enum { M_ON = 600, M_VI, M_LIST, M_KEY, M_TEXT, M_SAVE, M_DEL, M_IMPORT, M_EXPORT, M_STATUS, M_HINT, M_NEW, M_UNDO };
 static HWND _macWin, _macList, _macKey, _macText;
 static std::vector<macro::Entry> _macRows;   // the list as shown, sorted by shortcut
-static const int MW = 560, MH = 520, MP = 20;
+static const int MW = 560, MH = 554, MP = 20;
 
 static std::wstring crlf(const std::wstring& s) { std::wstring o; for (wchar_t c : s) { if (c == L'\n') o += L"\r\n"; else if (c != L'\r') o += c; } return o; }
 static std::wstring lf(const std::wstring& s) { std::wstring o; for (wchar_t c : s) if (c != L'\r') o += c; return o; }
@@ -983,6 +988,7 @@ static LRESULT CALLBACK macroProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         switch (id) {
         case M_ON: prefs::setInt(L"UseMacro", toggleOn(c)); core::reloadSettings(); break;
         case M_VI: prefs::setInt(L"MacroVietnameseOnly", toggleOn(c)); core::reloadSettings(); break;
+        case M_UNDO: prefs::setInt(L"MacroBackspaceUndo", toggleOn(c)); core::reloadSettings(); break;
         case M_SAVE: macSave(); break;
         case M_DEL: macDelete(); break;
         case M_NEW:
@@ -1024,22 +1030,24 @@ void showMacros(HINSTANCE inst) {
     HWND on = kid(L"KuocKeyToggle", L"", WS_TABSTOP, tx, 16, 40, 23, M_ON); setBg(on, GROUP); setToggle(on, prefs::getInt(L"UseMacro", 1) != 0);
     kid(L"STATIC", L"Chỉ thay khi đang gõ tiếng Việt", SS_LEFT | SS_NOPREFIX, MP, 52, 400, 20, 0);
     HWND vi = kid(L"KuocKeyToggle", L"", WS_TABSTOP, tx, 50, 40, 23, M_VI); setBg(vi, GROUP); setToggle(vi, prefs::getInt(L"MacroVietnameseOnly", 0) != 0);
-    kid(L"STATIC", L"Gõ chữ tắt rồi bấm Cách, Enter, Tab hoặc dấu câu (. , ; : ! ? ) \") để đổi thành đoạn chữ dài. Không phân biệt hoa thường. Bấm Cách thì không thêm dấu cách sau đoạn chữ. Bấm Xoá ngay sau dấu câu để hoàn tác. Khi gõ tiếng Việt, chữ tắt là chữ hiện trên màn hình (đc gõ là ddc).",
-        SS_LEFT | SS_NOPREFIX, MP, 86, MW - 2 * MP, 54, M_HINT, fSmall);
-    _macList = kid(WC_LISTVIEWW, L"", LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, MP, 146, MW - 2 * MP, 190, M_LIST);
+    kid(L"STATIC", L"Bấm Xoá để trả lại chữ tắt", SS_LEFT | SS_NOPREFIX, MP, 86, 400, 20, 0);
+    HWND undo = kid(L"KuocKeyToggle", L"", WS_TABSTOP, tx, 84, 40, 23, M_UNDO); setBg(undo, GROUP); setToggle(undo, prefs::getInt(L"MacroBackspaceUndo", 0) != 0);
+    kid(L"STATIC", L"Gõ chữ tắt rồi bấm Cách, Enter, Tab hoặc dấu câu (. , ; : ! ? ) \") để đổi thành đoạn chữ dài. Không phân biệt hoa thường. Phím vừa bấm (cả dấu cách) vẫn được gõ sau đoạn chữ. Nếu bật \"Bấm Xoá để trả lại chữ tắt\", bấm Xoá ngay sau đó để hoàn tác. Khi gõ tiếng Việt, chữ tắt là chữ hiện trên màn hình (đc gõ là ddc).",
+        SS_LEFT | SS_NOPREFIX, MP, 120, MW - 2 * MP, 54, M_HINT, fSmall);
+    _macList = kid(WC_LISTVIEWW, L"", LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, MP, 180, MW - 2 * MP, 190, M_LIST);
     ListView_SetExtendedListViewStyle(_macList, LVS_EX_FULLROWSELECT);
     { const wchar_t* heads[] = {L"Gõ tắt", L"Thay bằng"}; int widths[] = {140, MW - 2 * MP - 140 - GetSystemMetrics(SM_CXVSCROLL) - 4};
       for (int i = 0; i < 2; i++) { LVCOLUMNW c = {}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (LPWSTR)heads[i]; c.cx = widths[i]; ListView_InsertColumn(_macList, i, &c); } }
-    kid(L"STATIC", L"Gõ tắt", SS_LEFT | SS_NOPREFIX, MP, 346, 150, 18, 0, fSmall);
-    kid(L"STATIC", L"Thay bằng", SS_LEFT | SS_NOPREFIX, MP + 172, 346, 200, 18, 0, fSmall);
-    _macKey = kid(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, MP, 366, 160, 28, M_KEY);
-    _macText = kid(L"EDIT", L"", WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, MP + 172, 366, MW - 2 * MP - 172, 64, M_TEXT);
+    kid(L"STATIC", L"Gõ tắt", SS_LEFT | SS_NOPREFIX, MP, 380, 150, 18, 0, fSmall);
+    kid(L"STATIC", L"Thay bằng", SS_LEFT | SS_NOPREFIX, MP + 172, 380, 200, 18, 0, fSmall);
+    _macKey = kid(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, MP, 400, 160, 28, M_KEY);
+    _macText = kid(L"EDIT", L"", WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, MP + 172, 400, MW - 2 * MP - 172, 64, M_TEXT);
     SendMessageW(_macKey, EM_SETLIMITTEXT, macro::MAX_KEY, 0); SendMessageW(_macText, EM_SETLIMITTEXT, macro::MAX_TEXT * 2, 0);
     SendMessageW(_macKey, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(6, 6)); SendMessageW(_macText, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(6, 6));
-    auto button = [&](const wchar_t* text, bool prominent, int x, int w, int id) { HWND b = kid(L"KuocKeyButton", text, WS_TABSTOP, x, 446, w, 30, id); SetWindowLongPtrW(b, GWLP_USERDATA, prominent); setBg(b, GROUP); return b; };
+    auto button = [&](const wchar_t* text, bool prominent, int x, int w, int id) { HWND b = kid(L"KuocKeyButton", text, WS_TABSTOP, x, 480, w, 30, id); SetWindowLongPtrW(b, GWLP_USERDATA, prominent); setBg(b, GROUP); return b; };
     button(L"Thêm / Cập nhật", true, MP, 130, M_SAVE); button(L"Xoá", false, MP + 138, 70, M_DEL); button(L"Mới", false, MP + 216, 70, M_NEW);
     button(L"Xuất CSV…", false, MW - MP - 110, 110, M_EXPORT); button(L"Nhập CSV…", false, MW - MP - 110 - 8 - 110, 110, M_IMPORT);
-    kid(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, MP, 488, MW - 2 * MP, 20, M_STATUS, fSmall);
+    kid(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, MP, 522, MW - 2 * MP, 20, M_STATUS, fSmall);
     refreshMacroList();
     centerOnMouseScreen(_macWin); bringToFront(_macWin);
 }

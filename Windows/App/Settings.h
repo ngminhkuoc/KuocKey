@@ -9,4 +9,5 @@ void showAcknowledgements(HINSTANCE inst);
 void showTypingLog(HINSTANCE inst);
 void showMacros(HINSTANCE inst);   // Bảng gõ tắt: the shortcut table, with CSV import and export
 void languageChanged(int lang);
+void refreshSettings();   // a setting changed elsewhere (the tray menu): rebuild the open main window
 }}

@@ -21,7 +21,9 @@ static const UINT WM_KUOCKEY_SETLANG = WM_APP + 2;   // tests: wParam = language
 static const UINT WM_KUOCKEY_EMOJI = WM_APP + 5;     // the emoji hotkey, posted from the keyboard hook
 static const UINT WM_TASKBARCREATED = RegisterWindowMessageW(L"TaskbarCreated");   // Explorer (re)started: the tray is empty
 static const UINT TIMER_FLUSH = 1;
-enum { ID_VIET = 100, ID_ENG, ID_SETTINGS, ID_AUTOSWITCH, ID_LOGTOGGLE, ID_LOG, ID_ABOUT, ID_QUIT, ID_GUIDE, ID_MACRO };
+static const UINT TIMER_TRAYCLICK = 2;   // a single click on the tray icon waits out the double-click time before it switches the language
+static bool _trayDblClick;               // the button-up that follows a double click is not a new click
+enum { ID_VIET = 100, ID_ENG, ID_SETTINGS, ID_AUTOSWITCH, ID_LOGTOGGLE, ID_LOG, ID_ABOUT, ID_QUIT, ID_GUIDE, ID_MACRO, ID_LOGIN };
 
 static HWND _hwnd; static NOTIFYICONDATAW _nid = {};
 static HICON _iconV, _iconE;
@@ -73,6 +75,7 @@ static void showMenu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Mở KuocKey…");
     AppendMenuW(m, MF_STRING, ID_MACRO, L"Bảng gõ tắt…");
+    AppendMenuW(m, MF_STRING | (prefs::launchAtLogin() ? MF_CHECKED : 0), ID_LOGIN, L"Khởi động cùng Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_GUIDE, L"Hướng dẫn…");
     AppendMenuW(m, MF_STRING, ID_ABOUT, L"Giới thiệu KuocKey");
@@ -91,7 +94,12 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (WM_TASKBARCREATED && msg == WM_TASKBARCREATED) { Shell_NotifyIconW(NIM_ADD, &_nid); return 0; }   // put the icon back (_nid has the current one)
     switch (msg) {
     case WM_TRAY:
-        if (LOWORD(lp) == WM_LBUTTONUP) ui::showSettings(GetModuleHandleW(nullptr), false);
+        // single click switches Anh/Việt, double click opens the window; the shell sends down, up, DBLCLK, up
+        if (LOWORD(lp) == WM_LBUTTONUP) {
+            if (_trayDblClick) _trayDblClick = false;
+            else SetTimer(h, TIMER_TRAYCLICK, GetDoubleClickTime(), nullptr);
+        }
+        else if (LOWORD(lp) == WM_LBUTTONDBLCLK) { KillTimer(h, TIMER_TRAYCLICK); _trayDblClick = true; ui::showSettings(GetModuleHandleW(nullptr), false); }
         else if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) showMenu();
         return 0;
     case WM_COMMAND:
@@ -100,6 +108,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_AUTOSWITCH: toggle(L"AutoSwitchByTyping", 1); break;
         case ID_SETTINGS: ui::showSettings(GetModuleHandleW(nullptr), false); break;
         case ID_MACRO: ui::showMacros(GetModuleHandleW(nullptr)); break;
+        case ID_LOGIN: prefs::setLaunchAtLogin(!prefs::launchAtLogin()); ui::refreshSettings(); break;
         case ID_ABOUT: ui::showAbout(GetModuleHandleW(nullptr)); break;
         case ID_GUIDE: ui::showOnboarding(GetModuleHandleW(nullptr)); break;
         case ID_LOGTOGGLE: toggle(L"TypingLogEnabled", 0); break;
@@ -110,7 +119,10 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 3: ui::showSettings(GetModuleHandleW(nullptr), false); return 0;
     case WM_KUOCKEY_SETLANG: core::setLanguageQuiet((int)wp); return 1;
     case WM_KUOCKEY_EMOJI: emoji::toggle(); return 0;
-    case WM_TIMER: if (wp == TIMER_FLUSH) core::flushTypingLog(); return 0;
+    case WM_TIMER:
+        if (wp == TIMER_FLUSH) core::flushTypingLog();
+        else if (wp == TIMER_TRAYCLICK) { KillTimer(h, TIMER_TRAYCLICK); core::setLanguageByUser(!core::language()); }
+        return 0;
     case site::WM_SITE: { HWND w; std::wstring host = site::lastHost(&w); if (w == GetForegroundWindow()) core::onSiteChanged(host); return 0; }
     case WM_SETTINGCHANGE: {
         if (!lp || wcscmp((LPCWSTR)lp, L"ImmersiveColorSet") != 0) return 0;   // a theme change: every other setting broadcast is ignored

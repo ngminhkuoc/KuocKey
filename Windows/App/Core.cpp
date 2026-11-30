@@ -89,6 +89,8 @@ static int _undoneCount = 0;
 // ---- Bảng gõ tắt (shortcut table) state: what is on screen of the word being typed ---------------------
 static macro::Table _macros;
 static int vMacroOn = 1, vMacroVietnameseOnly = 0;   // UseMacro, MacroVietnameseOnly
+static int vMacroBackspaceUndo = 0;   // MacroBackspaceUndo: Backspace right after an expansion puts the shortcut back (off by default)
+static int vCtrlResetsWord = 1;       // CtrlResetsWord: pressing Ctrl forgets the word being typed (Telex, auto switch, gõ tắt)
 static std::wstring _mcWord;      // the characters on screen since the word began (as typed, not folded)
 static bool _mcOver = false;      // the word grew past macro::MAX_KEY, so _mcWord is incomplete and can't match
 static bool _mcLive = false;      // gõ tắt is following the key being handled now
@@ -292,6 +294,8 @@ void reloadSettings() {
     vTypingLogEnabled = prefs::getInt(L"TypingLogEnabled", 0);
     vMacroOn = prefs::getInt(L"UseMacro", 1);
     vMacroVietnameseOnly = prefs::getInt(L"MacroVietnameseOnly", 0);
+    vMacroBackspaceUndo = prefs::getInt(L"MacroBackspaceUndo", 0);
+    vCtrlResetsWord = prefs::getInt(L"CtrlResetsWord", 1);
     int hotkey = prefs::getInt(L"SwitchKeyStatus", 0);
     vSwitchKeyStatus = hotkey ? hotkey : 0x7A000206;   // default Alt+Z (same bits as ⌥Z on macOS)
     vEmojiHotkey = prefs::getInt(L"EmojiPicker", 0) ? prefs::getInt(L"EmojiHotkey", 0) : 0;
@@ -563,12 +567,12 @@ static bool MacroExpand(const macro::Entry& e) {
         if (!(c >= 0xDC00 && c <= 0xDFFF)) typed++;   // the second half of a surrogate pair is no new character
     }
     WORD vk = _keyVk ? (WORD)_keyVk : vkOf(_keycode);
-        // Space only triggers the replacement: no space is added after the text (the user can type it themselves)
-    if (vk && _keycode != KEY_SPACE) batchKey(vk, _keyExtended);   // the key as the user pressed it (Shift is still held, so ? stays ?)
+    if (vk) batchKey(vk, _keyExtended);   // the key as the user pressed it, Space included (Shift is still held, so ? stays ?)
     flushBatch();
     ResetEnglishWord(true); startNewSession();
-    // Backspace next puts the shortcut and the key back; not after Space (a plain Backspace there), Enter or Tab (may have sent a message or left the field)
-    if (typed > 0 && _mcCh && !IsWhitespaceKey(_keycode)) {
+    // Backspace next puts the shortcut and the key back (only with MacroBackspaceUndo on); not after Enter or Tab,
+    // which may have sent a message or left the field
+    if (vMacroBackspaceUndo && typed > 0 && _mcCh && !(IsWhitespaceKey(_keycode) && _keycode != KEY_SPACE)) {
         _autoFixUndo.active = true; _autoFixUndo.fromMacro = true; _autoFixUndo.language = vLanguage;
         _autoFixUndo.removeCount = typed + 1; _autoFixUndo.keyCount = 0;
         int n = 0;
@@ -638,6 +642,8 @@ static LRESULT CALLBACK keyboardHook(int nCode, WPARAM wParam, LPARAM lParam) {
 
     // modifier keys: track them, and detect a modifiers-only hotkey on release
     if (modifierVk(k->vkCode, down)) {
+        // CtrlResetsWord: Ctrl starts a new word, so the next keys never join (or undo) what was typed before it
+        if (down && vCtrlResetsWord && (k->vkCode == VK_LCONTROL || k->vkCode == VK_RCONTROL || k->vkCode == VK_CONTROL)) { TLEndWord("other"); resetTyping(); }
         if (_lastFlag == 0 || _lastFlag < _flag) _lastFlag = _flag;
         else if (_lastFlag > _flag) {
             // only a hotkey without a key (a key hotkey fired on its key-down; _keycode is just the last key typed, so
