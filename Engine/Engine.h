@@ -142,6 +142,13 @@ bool vAutoSwitchCheckEnglishWord(const Uint32* keys, const int& count,
  */
 void vAutoSwitchForget();
 
+/**
+ * Vietnamese mode: the word being typed, before its break key reaches the engine. keys: the keys as typed (key codes
+ * with CAPS_MASK), shown: what is on screen (engine character data). Both need room for MAX_BUFF. False when there is
+ * no word or its keys aren't all known (a word longer than the buffer). Read only: the engine state is unchanged.
+ */
+bool vCurrentWord(Uint32* keys, int& keyCount, Uint32* shown, int& shownCount);
+
 /** Teencode spelling (D53): z/dz for d, open "ie"/"oy", k after i/ư. On (1) by default. Defined in Engine.cpp. */
 extern int vTeencode;
 

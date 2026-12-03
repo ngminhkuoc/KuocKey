@@ -1319,6 +1319,14 @@ static AsWord _asPrev[AS_LOOKBACK_WORDS];
 static int _asPrevCount = 0;
 static Uint32 _asConverted[MAX_BUFF]; static int _asConvertedN = 0;   //the word auto switch just put in Vietnamese
 
+bool vCurrentWord(Uint32* keys, int& keyCount, Uint32* shown, int& shownCount) {
+    keyCount = shownCount = 0;
+    if (_index == 0 || _stateIndex == 0 || _statesLost || !_longWordHelper.empty()) return false;
+    keyCount = asStatesWithDrops(keys, MAX_BUFF);
+    for (int x = 0; x < _index; x++) shown[shownCount++] = GET(TypingWord[x]);
+    return keyCount > 0;
+}
+
 void vAutoSwitchForget() {
     _asPrevCount = 0;
     _asWordStartOk = true;   //a fresh context (language switched, app changed): the next word stands on its own

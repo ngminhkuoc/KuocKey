@@ -76,8 +76,11 @@ static int _enPrevCounts[2];
 static int _enPrevN = 0;
 static bool _enPrevRestored = false;   // _enPrevKeys[0] was put back to English by auto switch (D35)
 
+// What the pending undo puts back. Only an auto switch is undone by a plain Backspace (and counted in the typing log);
+// the other two need Shift+Backspace, so a plain Backspace just deletes a character.
+enum UndoKind { UNDO_AUTOSWITCH, UNDO_MACRO /* a shortcut expansion (Bảng gõ tắt) */, UNDO_WORD /* a Vietnamese word, back to its keys in English */ };
 struct AutoFixUndo {
-    bool fromMacro;   // a shortcut expansion (Bảng gõ tắt) rather than an auto switch: not counted in the typing log
+    UndoKind kind;
     bool active; int removeCount; wchar_t text[MAX_BUFF + 1]; int textCount; int language;
     Uint32 keys[MAX_BUFF]; int keyCount;   // the keys of the original word (English mode can go on typing it after an undo, D32)
 };
@@ -89,8 +92,9 @@ static int _undoneCount = 0;
 // ---- Bảng gõ tắt (shortcut table) state: what is on screen of the word being typed ---------------------
 static macro::Table _macros;
 static int vMacroOn = 1, vMacroVietnameseOnly = 0;   // UseMacro, MacroVietnameseOnly
-static int vMacroBackspaceUndo = 0;   // MacroBackspaceUndo: Backspace right after an expansion puts the shortcut back (off by default)
+static int vMacroShiftBackspaceUndo = 1;   // MacroShiftBackspaceUndo: Shift+Backspace right after an expansion puts the shortcut back (plain Backspace just deletes)
 static int vCtrlResetsWord = 1;       // CtrlResetsWord: pressing Ctrl forgets the word being typed (Telex, auto switch, gõ tắt)
+static int vWordShiftBackspace = 1;   // WordShiftBackspaceUndo: Shift+Backspace right after Space turns a Vietnamese word back into its keys (language unchanged)
 static std::wstring _mcWord;      // the characters on screen since the word began (as typed, not folded)
 static bool _mcOver = false;      // the word grew past macro::MAX_KEY, so _mcWord is incomplete and can't match
 static bool _mcLive = false;      // gõ tắt is following the key being handled now
@@ -294,8 +298,9 @@ void reloadSettings() {
     vTypingLogEnabled = prefs::getInt(L"TypingLogEnabled", 0);
     vMacroOn = prefs::getInt(L"UseMacro", 1);
     vMacroVietnameseOnly = prefs::getInt(L"MacroVietnameseOnly", 0);
-    vMacroBackspaceUndo = prefs::getInt(L"MacroBackspaceUndo", 0);
+    vMacroShiftBackspaceUndo = prefs::getInt(L"MacroShiftBackspaceUndo", 1);
     vCtrlResetsWord = prefs::getInt(L"CtrlResetsWord", 1);
+    vWordShiftBackspace = prefs::getInt(L"WordShiftBackspaceUndo", 1);
     int hotkey = prefs::getInt(L"SwitchKeyStatus", 0);
     vSwitchKeyStatus = hotkey ? hotkey : 0x7A000206;   // default Alt+Z (same bits as ⌥Z on macOS)
     vEmojiHotkey = prefs::getInt(L"EmojiPicker", 0) ? prefs::getInt(L"EmojiHotkey", 0) : 0;
@@ -399,7 +404,7 @@ static bool IsLetterKey(Uint16 key) { for (Uint16 k : {KEY_A,KEY_B,KEY_C,KEY_D,K
 static wchar_t CharacterOf(Uint32 data) { return (data & CHAR_CODE_MASK) ? (wchar_t)(data & 0xFFFF) : (wchar_t)keyCodeToCharacter(data); }
 
 static void RememberAutoFix(int correctedCount) {
-    _autoFixUndo.active = false; _autoFixUndo.fromMacro = false;
+    _autoFixUndo.active = false; _autoFixUndo.kind = UNDO_AUTOSWITCH;
     if (vAutoSwitchUndoCount <= 0 || correctedCount <= 0) return;
     for (int x = 0; x < vAutoSwitchUndoCount; x++) if ((vAutoSwitchUndoData[x] & 0xFFFF) == KEY_SPACE && !(vAutoSwitchUndoData[x] & CHAR_CODE_MASK)) return;
     Uint16 breakChar = keyCodeToCharacter(_keycode | ((_flag & F_SHIFT) || ((_flag & F_CAPS) && IsLetterKey(_keycode)) ? CAPS_MASK : 0));   // Caps Lock shifts letters only (Space + CAPS_MASK is 0)
@@ -422,7 +427,7 @@ static bool UndoAutoFixWithBackspace() {
     batchBackspaces(removeCount);
     batchText(_autoFixUndo.text, _autoFixUndo.textCount);
     flushBatch();
-    if (!_autoFixUndo.fromMacro) TLUndo();
+    if (_autoFixUndo.kind == UNDO_AUTOSWITCH) TLUndo();
     if (vLanguage != _autoFixUndo.language) { vLanguage = _autoFixUndo.language; VKLanguageChanged(true); }
     startNewSession();
     ResetEnglishWord(false);   // the cursor is at the end of a word we didn't see typed
@@ -436,6 +441,32 @@ static bool UndoAutoFixWithBackspace() {
         _undoneCount = _autoFixUndo.keyCount;
     }
     return true;
+}
+// Vietnamese mode, a valid word followed by Space ("there" shown as "thể", "seems" as "sếm"): Shift+Backspace right after
+// puts back the keys as typed, and the space after them. The language stays Vietnamese; the engine starts a fresh
+// word, so the restored letters are never reconverted.
+static Uint32 _cwKeys[MAX_BUFF], _cwShown[MAX_BUFF];
+static int _cwKeyCount = 0, _cwShownCount = 0;
+static bool CaptureWordBeforeSpace() {
+    _cwKeyCount = _cwShownCount = 0;
+    if (!vWordShiftBackspace || _keycode != KEY_SPACE || OTHER_CONTROL_KEY) return false;
+    return vCurrentWord(_cwKeys, _cwKeyCount, _cwShown, _cwShownCount);
+}
+static void RememberWordForShiftBackspace() {
+    if (_cwKeyCount <= 0 || _cwShownCount <= 0 || _cwKeyCount > MAX_BUFF) return;
+    wchar_t typed[MAX_BUFF]; int n = 0;
+    for (int x = 0; x < _cwKeyCount; x++) { wchar_t c = CharacterOf(_cwKeys[x]); if (c == 0) return; typed[n++] = c; }
+    if (n == _cwShownCount) {   // the word looks the same either way ("the", "is" in English letters): nothing to put back
+        bool same = true;
+        for (int x = 0; x < n && same; x++) same = CharacterOf(_cwShown[x]) == typed[x];
+        if (same) return;
+    }
+    _autoFixUndo.active = true; _autoFixUndo.kind = UNDO_WORD; _autoFixUndo.language = vLanguage;   // stays Vietnamese
+    _autoFixUndo.removeCount = _cwShownCount + 1;   // the word on screen and the space after it
+    memcpy(_autoFixUndo.text, typed, n * sizeof(wchar_t));
+    _autoFixUndo.text[n++] = L' ';   // the space stays: only the word changes (text has room for MAX_BUFF + 1)
+    _autoFixUndo.textCount = n;
+    memcpy(_autoFixUndo.keys, _cwKeys, _cwKeyCount * sizeof(Uint32)); _autoFixUndo.keyCount = _cwKeyCount;
 }
 static void AutoSwitchTo(int language, const char* rule) {
     if (vLanguage == language) return;
@@ -570,10 +601,10 @@ static bool MacroExpand(const macro::Entry& e) {
     if (vk) batchKey(vk, _keyExtended);   // the key as the user pressed it, Space included (Shift is still held, so ? stays ?)
     flushBatch();
     ResetEnglishWord(true); startNewSession();
-    // Backspace next puts the shortcut and the key back (only with MacroBackspaceUndo on); not after Enter or Tab,
-    // which may have sent a message or left the field
-    if (vMacroBackspaceUndo && typed > 0 && _mcCh && !(IsWhitespaceKey(_keycode) && _keycode != KEY_SPACE)) {
-        _autoFixUndo.active = true; _autoFixUndo.fromMacro = true; _autoFixUndo.language = vLanguage;
+    // Shift+Backspace next puts the shortcut and the key back (only with MacroShiftBackspaceUndo on); not after Enter or
+    // Tab, which may have sent a message or left the field
+    if (vMacroShiftBackspaceUndo && typed > 0 && _mcCh && !(IsWhitespaceKey(_keycode) && _keycode != KEY_SPACE)) {
+        _autoFixUndo.active = true; _autoFixUndo.kind = UNDO_MACRO; _autoFixUndo.language = vLanguage;
         _autoFixUndo.removeCount = typed + 1; _autoFixUndo.keyCount = 0;
         int n = 0;
         for (wchar_t c : typedShortcut) if (n < MAX_BUFF) _autoFixUndo.text[n++] = c;
@@ -687,8 +718,9 @@ static LRESULT CALLBACK keyboardHook(int nCode, WPARAM wParam, LPARAM lParam) {
     // right after a focus change, until the field has been checked)
     if (site::focusedIsPassword()) { resetTyping(); return CallNextHookEx(_kbHook, nCode, wParam, lParam); }
 
-    // Backspace right after an automatic correction undoes it
-    if (_keycode == KEY_DELETE && _autoFixUndo.active && !(OTHER_CONTROL_KEY)) { if (UndoAutoFixWithBackspace()) return 1; }
+    // Backspace right after an automatic correction undoes it; a shortcut expansion or a Vietnamese word only with
+    // Shift+Backspace (a plain Backspace there just deletes a character)
+    if (_keycode == KEY_DELETE && _autoFixUndo.active && !(OTHER_CONTROL_KEY) && (_autoFixUndo.kind == UNDO_AUTOSWITCH || (_flag & F_SHIFT))) { if (UndoAutoFixWithBackspace()) return 1; }
     _autoFixUndo.active = false;
     TLNoteKey(_keycode, _flag);
 
@@ -701,10 +733,14 @@ static LRESULT CALLBACK keyboardHook(int nCode, WPARAM wParam, LPARAM lParam) {
     if (vOtherLanguage && _otherInputLanguage) return CallNextHookEx(_kbHook, nCode, wParam, lParam);
 
     vAutoSwitchRequest = -1;
+    bool wordCaptured = CaptureWordBeforeSpace();   // before the engine ends the word
     vKeyHandleEvent(vKeyEvent::Keyboard, vKeyEventState::KeyDown, _keycode,
                     (_flag & F_SHIFT) ? 1 : ((_flag & F_CAPS) ? 2 : 0), OTHER_CONTROL_KEY);
     MacroAfterEngine();   // follow the word on screen (before the output is sent: that changes backspaceCount)
-    if (pData->code == vDoNothing) return CallNextHookEx(_kbHook, nCode, wParam, lParam);
+    if (pData->code == vDoNothing) {
+        if (wordCaptured) RememberWordForShiftBackspace();   // the word stayed Vietnamese and the space goes through
+        return CallNextHookEx(_kbHook, nCode, wParam, lParam);
+    }
     if (pData->code == vWillProcess || pData->code == vRestore || pData->code == vRestoreAndStartNewSession) {
         bool autoSwitchAtBreak = vAutoSwitchRequest == 0 && !IsLetterKey(_keycode);
         int correctedCount = pData->newCharCount;

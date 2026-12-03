@@ -83,10 +83,31 @@ std::wstring appDataDir() {
 
 static const wchar_t* RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
+/// The exe the Run value starts, without its quotes; empty if there is no value.
+static std::wstring runTarget(bool* present) {
+    *present = false;
+    HKEY h; if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &h) != ERROR_SUCCESS) return L"";
+    DWORD size = 0, type = 0; std::wstring cmd;
+    if (RegQueryValueExW(h, L"KuocKey", nullptr, &type, nullptr, &size) == ERROR_SUCCESS) {
+        *present = true;
+        std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
+        if (RegQueryValueExW(h, L"KuocKey", nullptr, &type, (LPBYTE)buf.data(), &size) == ERROR_SUCCESS) cmd = buf.data();
+    }
+    RegCloseKey(h);
+    if (!cmd.empty() && cmd[0] == L'"') { size_t end = cmd.find(L'"', 1); cmd = cmd.substr(1, end == std::wstring::npos ? std::wstring::npos : end - 1); }
+    return cmd;
+}
+
+/// On only if the Run value starts an exe that is still there: after KuocKey moves (reinstalled elsewhere, folder
+/// deleted) the old value stays, Windows silently fails to start it, and the toggle would still show on.
 bool launchAtLogin() {
-    HKEY h; if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &h) != ERROR_SUCCESS) return false;
-    DWORD size = 0; bool ok = RegQueryValueExW(h, L"KuocKey", nullptr, nullptr, nullptr, &size) == ERROR_SUCCESS;
-    RegCloseKey(h); return ok;
+    bool present; std::wstring exe = runTarget(&present);
+    return present && !exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+void repairLaunchAtLogin() {
+    bool present; runTarget(&present);
+    if (present && !launchAtLogin()) setLaunchAtLogin(true);   // was on, but for a copy that is gone: point it at this one
 }
 
 void setLaunchAtLogin(bool on) {

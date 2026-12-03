@@ -69,7 +69,7 @@ Your settings (registry `HKCU\Software\KuocKey`) and shortcut list (`%LOCALAPPDA
 
 1. Tray icon, right click, **Bảng gõ tắt…** (or main window, row Bảng gõ tắt, Mở…).
 2. Add `omw` with the text `On my way!`, press Thêm / Cập nhật.
-3. In Notepad type `omw` then Space. It should become `On my way! `. Backspace straight after puts `omw ` back.
+3. In Notepad type `omw` then Space. It should become `On my way! `. Shift+Backspace straight after puts `omw ` back (a plain Backspace just deletes a character).
 4. Check Vietnamese mode too (Alt+Z), and the "only in Vietnamese" toggle.
 5. Try Xuất CSV and Nhập CSV with a small file: `omw,On my way!` per line.
 
